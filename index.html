@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cabaran AI: Negeri di Malaysia</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root {
+            --primary: #003580; /* Blue from Jalur Gemilang */
+            --secondary: #FFCC00; /* Yellow from Jalur Gemilang */
+            --accent: #D0021B; /* Red from Jalur Gemilang */
+            --bg: #f0f4f8;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: var(--bg);
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            overflow-x: hidden;
+        }
+
+        /* UI Containers */
+        #game-container {
+            position: relative;
+            width: 100%;
+            max-width: 900px;
+            margin: 20px;
+            background: white;
+            padding: 20px;
+            border-radius: 20px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.1);
+            text-align: center;
+        }
+
+        .screen { display: none; }
+        .active { display: block; }
+
+        /* Camera Feed */
+        #video-wrapper {
+            position: relative;
+            width: 480px;
+            height: 360px;
+            margin: 0 auto 20px;
+            background: #000;
+            border-radius: 15px;
+            overflow: hidden;
+            border: 5px solid var(--primary);
+        }
+
+        #input-video { display: none; }
+        #output-canvas { width: 100%; height: 100%; transform: scaleX(-1); }
+
+        /* HUD */
+        .hud {
+            display: flex;
+            justify-content: space-around;
+            font-weight: bold;
+            font-size: 1.2rem;
+            margin-bottom: 10px;
+            color: var(--primary);
+        }
+
+        /* Quiz Styling */
+        .question-box {
+            background: var(--secondary);
+            padding: 15px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            font-size: 1.4rem;
+            min-height: 60px;
+        }
+
+        .options-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+        }
+
+        .option {
+            padding: 15px;
+            border: 3px solid #ddd;
+            border-radius: 10px;
+            font-size: 1.1rem;
+            transition: all 0.3s;
+        }
+
+        .option.active-selection { border-color: var(--primary); background: #e3f2fd; transform: scale(1.05); }
+        .option.correct { background: #4CAF50; color: white; border-color: #2E7D32; }
+        .option.wrong { background: var(--accent); color: white; border-color: #8B0000; }
+
+        /* Buttons */
+        .btn {
+            background: var(--primary);
+            color: white;
+            border: none;
+            padding: 15px 40px;
+            font-size: 1.2rem;
+            border-radius: 50px;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+
+        .btn:hover { background: var(--accent); transform: translateY(-3px); }
+
+        /* Gesture Prompt */
+        #gesture-hint {
+            margin-top: 10px;
+            font-style: italic;
+            color: #666;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <div id="start-screen" class="screen active">
+            <h1>🇲🇾 Cabaran AI: Negeri Malaysia</h1>
+            <p>Gunakan isyarat jari anda untuk menjawab kuiz!</p>
+            <div style="background: #fff9c4; padding: 15px; border-radius: 10px; margin: 20px 0;">
+                <strong>Cara Bermain:</strong><br>
+                ☝️ 1 Jari = A | ✌️ 2 Jari = B | 🤟 3 Jari = C | 🖐️ 4 Jari = D
+            </div>
+            <button class="btn" onclick="startGame()">MULA SEKARANG</button>
+        </div>
+
+        <div id="game-screen" class="screen">
+            <div class="hud">
+                <span>Soalan: <span id="q-num">1</span>/10</span>
+                <span>Markah: <span id="score">0</span></span>
+            </div>
+
+            <div id="video-wrapper">
+                <video id="input-video"></video>
+                <canvas id="output-canvas"></canvas>
+            </div>
+
+            <div class="question-box" id="question-text">Memuatkan soalan...</div>
+
+            <div class="options-grid" id="options-container">
+                <div class="option" id="opt-1">A. Pilihan 1</div>
+                <div class="option" id="opt-2">B. Pilihan 2</div>
+                <div class="option" id="opt-3">C. Pilihan 3</div>
+                <div class="option" id="opt-4">D. Pilihan 4</div>
+            </div>
+
+            <p id="gesture-hint">Tunjukkan jari anda pada kamera untuk memilih.</p>
+        </div>
+
+        <div id="end-screen" class="screen">
+            <h1>Tamat Permainan! 🏁</h1>
+            <h2 id="final-score-text">Markah Anda: 0/10</h2>
+            <p id="feedback-msg"></p>
+            <button class="btn" onclick="location.reload()">Main Semula</button>
+        </div>
+    </div>
+
+    <audio id="snd-correct" src="https://assets.mixkit.co/active_storage/sfx/2013/2013-preview.mp3"></audio>
+    <audio id="snd-wrong" src="https://assets.mixkit.co/active_storage/sfx/2018/2018-preview.mp3"></audio>
+
+    <script>
+        const videoElement = document.getElementById('input-video');
+        const canvasElement = document.getElementById('output-canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+
+        let currentQuestion = 0;
+        let score = 0;
+        let canAnswer = true;
+        let questions = [
+            { q: "Apakah ibu negeri bagi negeri Selangor?", a: ["Shah Alam", "Klang", "Kajang", "Subang Jaya"], c: 0 },
+            { q: "Negeri manakah yang dikenali sebagai 'Negeri Jelapang Padi'?", a: ["Perlis", "Kedah", "Perak", "Pahang"], c: 1 },
+            { q: "Bangunan Berkembar Petronas (KLCC) terletak di mana?", a: ["Putrajaya", "Labuan", "Kuala Lumpur", "Selangor"], c: 2 },
+            { q: "Apakah ibu negeri bagi Sarawak?", a: ["Miri", "Sibu", "Bintulu", "Kuching"], c: 3 },
+            { q: "Jambatan Pulau Pinang menghubungkan tanah besar dengan...", a: ["Pulau Pinang", "Pulau Langkawi", "Pulau Tioman", "Pulau Pangkor"], c: 0 },
+            { q: "Negeri manakah yang mempunyai gelaran 'Darul Makmur'?", a: ["Kelantan", "Pahang", "Johor", "Terengganu"], c: 1 },
+            { q: "Istana Kehakiman terletak di pusat pentadbiran...", a: ["Kuala Lumpur", "Cyberjaya", "Putrajaya", "Shah Alam"], c: 2 },
+            { q: "Negeri manakah yang paling selatan di Semenanjung Malaysia?", a: ["Melaka", "Pahang", "Negeri Sembilan", "Johor"], c: 3 },
+            { q: "Gunung Kinabalu terletak di negeri...", a: ["Sabah", "Sarawak", "Kelantan", "Pahang"], c: 0 },
+            { q: "Apakah makanan tradisi terkenal dari negeri Melaka?", a: ["Laksam", "Asam Pedas", "Nasi Dagang", "Budu"], c: 1 }
+        ];
+
+        // Shuffle questions
+        questions = questions.sort(() => Math.random() - 0.5);
+
+        function startGame() {
+            document.getElementById('start-screen').classList.remove('active');
+            document.getElementById('game-screen').classList.add('active');
+            loadQuestion();
+            startCamera();
+        }
+
+        function loadQuestion() {
+            if (currentQuestion >= 10) {
+                endGame();
+                return;
+            }
+            canAnswer = true;
+            const q = questions[currentQuestion];
+            document.getElementById('q-num').innerText = currentQuestion + 1;
+            document.getElementById('question-text').innerText = q.q;
+            
+            for(let i=0; i<4; i++) {
+                const opt = document.getElementById(`opt-${i+1}`);
+                opt.innerText = `${String.fromCharCode(65+i)}. ${q.a[i]}`;
+                opt.className = 'option';
+            }
+        }
+
+        function checkAnswer(index) {
+            if (!canAnswer) return;
+            canAnswer = false;
+
+            const correctIdx = questions[currentQuestion].c;
+            const options = [1, 2, 3, 4];
+            
+            if (index === correctIdx) {
+                score++;
+                document.getElementById(`opt-${index+1}`).classList.add('correct');
+                document.getElementById('snd-correct').play();
+            } else {
+                document.getElementById(`opt-${index+1}`).classList.add('wrong');
+                document.getElementById(`opt-${correctIdx+1}`).classList.add('correct');
+                document.getElementById('snd-wrong').play();
+            }
+
+            document.getElementById('score').innerText = score;
+
+            setTimeout(() => {
+                currentQuestion++;
+                loadQuestion();
+            }, 2500);
+        }
+
+        function endGame() {
+            document.getElementById('game-screen').classList.remove('active');
+            document.getElementById('end-screen').classList.add('active');
+            document.getElementById('final-score-text').innerText = `Markah Anda: ${score}/10`;
+            
+            let msg = score > 7 ? "Hebat! Anda pakar Geografi Malaysia! 🌟" : "Syabas! Teruskan usaha untuk mengenali negara kita! 🇲🇾";
+            document.getElementById('feedback-msg').innerText = msg;
+        }
+
+        // --- AI LOGIC ---
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        hands.onResults(onResults);
+
+        function onResults(results) {
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+            
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#FFCC00', lineWidth: 5});
+                drawLandmarks(canvasCtx, landmarks, {color: '#003580', lineWidth: 2});
+
+                if (canAnswer) {
+                    const fingers = countFingers(landmarks);
+                    highlightOption(fingers);
+                }
+            }
+            canvasCtx.restore();
+        }
+
+        let detectionCounter = 0;
+        let lastDetected = -1;
+
+        function countFingers(landmarks) {
+            // Simple logic: check if finger tips are higher than PIP joints
+            const tipIds = [8, 12, 16, 20];
+            let count = 0;
+            
+            // Index, Middle, Ring, Pinky
+            for (let id of tipIds) {
+                if (landmarks[id].y < landmarks[id - 2].y) count++;
+            }
+            
+            // Thumb (Horizontal check for better accuracy)
+            if (Math.abs(landmarks[4].x - landmarks[3].x) > 0.05) {
+                // Ignore thumb for simple 1-4 counting to make it easier for kids
+            }
+
+            return count;
+        }
+
+        function highlightOption(count) {
+            // Reset highlights
+            for(let i=1; i<=4; i++) document.getElementById(`opt-${i}`).classList.remove('active-selection');
+            
+            if (count >= 1 && count <= 4) {
+                document.getElementById(`opt-${count}`).classList.add('active-selection');
+                
+                // Stability check: Must hold gesture for ~1 second
+                if (lastDetected === count) {
+                    detectionCounter++;
+                    if (detectionCounter > 20) { 
+                        checkAnswer(count - 1);
+                        detectionCounter = 0;
+                    }
+                } else {
+                    lastDetected = count;
+                    detectionCounter = 0;
+                }
+            }
+        }
+
+        function startCamera() {
+            const camera = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({image: videoElement});
+                },
+                width: 480,
+                height: 360
+            });
+            camera.start();
+        }
+
+        // Initialize Canvas size
+        canvasElement.width = 480;
+        canvasElement.height = 360;
+    </script>
+</body>
+</html>
